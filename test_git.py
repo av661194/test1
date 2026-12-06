@@ -1,7 +1,7 @@
 import os, sys, glob, re, time, ctypes
 from ctypes import wintypes
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+import hashlib
+import ecdsa
 
 LOG_FILE = "patch_log.txt"
 
@@ -40,27 +40,24 @@ def get_or_create_keys():
     if os.path.exists("nlc_priv.pem"):
         log("Загрузка существующего ключа nlc_priv.pem...")
         with open("nlc_priv.pem", "rb") as f:
-            priv_key = serialization.load_pem_private_key(f.read(), password=None)
+            sk = ecdsa.SigningKey.from_pem(f.read())
     else:
-        log("Генерация новой пары ключей ECDSA secp160r1...")
-        priv_key = ec.generate_private_key(ec.SECP160R1())
+        log("Генерация новой пары ключей ECDSA SECP160r1...")
+        sk = ecdsa.SigningKey.generate(curve=ecdsa.SECP160r1)
         with open("nlc_priv.pem", "wb") as f:
-            f.write(priv_key.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.TraditionalOpenSSL,
-                serialization.NoEncryption()
-            ))
-    pub_der = priv_key.public_key().public_bytes(
-        serialization.Encoding.DER,
-        serialization.PublicFormat.SubjectPublicKeyInfo
-    )
-    assert len(pub_der) == len(ORIG_PK) == 214
-    return priv_key, pub_der
+            f.write(sk.to_pem())
 
-def sign_all_profiles(priv_key):
+    vk = sk.get_verifying_key()
+    # Explicit parameters DER (214 байт) — идентично структуре ORIG_PK в profiles.lua
+    pub_der = vk.to_der(point_encoding="uncompressed", explicit_parameters=True)
+    log(f"Длина сгенерированного публичного ключа DER: {len(pub_der)} байт (ожидалось {len(ORIG_PK)})")
+    assert len(pub_der) == len(ORIG_PK) == 214, f"Неверная длина DER: {len(pub_der)}"
+    return sk, pub_der
+
+def sign_all_profiles(sk):
     found = glob.glob(os.path.join("profiles", "*", "player.dat"))
     if not found:
-        log("[-] Файлы profiles\\*\\player.dat не найдены! Убедитесь, что EXE лежит в корне игры.")
+        log("[-] Файлы profiles\\*\\player.dat не найдены! Положите EXE в корень игры.")
         return
 
     for path in found:
@@ -72,8 +69,14 @@ def sign_all_profiles(priv_key):
             header_sz = 0x236
 
         header = bytes(data[:header_sz])
-        signature = priv_key.sign(header, ec.ECDSA(hashes.SHA1()))
+        # Подпись ECDSA + SHA1 в формате DER
+        signature = sk.sign_deterministic(
+            header,
+            hashfunc=hashlib.sha1,
+            sigencode=ecdsa.util.sigencode_der
+        )
         sig_len = len(signature)
+        assert 32 < sig_len <= 64, f"Неожиданная длина подписи: {sig_len}"
 
         data[header_sz] = sig_len
         data[header_sz + 1 : header_sz + 1 + sig_len] = signature
@@ -123,7 +126,7 @@ def patch_process_memory(pid, new_pk):
     h_proc = kernel32.OpenProcess(PROCESS_ALL_ACCESS, False, pid)
     if not h_proc:
         err = ctypes.get_last_error()
-        log(f"[-] Не удалось открыть процесс PID={pid} (код ошибки WinAPI: {err}). Запустите от Администратора!")
+        log(f"[-] Не удалось открыть процесс PID={pid} (ошибка WinAPI: {err}). Запустите от Администратора!")
         return
 
     class MEMORY_BASIC_INFORMATION(ctypes.Structure):
@@ -184,15 +187,15 @@ if __name__ == "__main__":
     with open(LOG_FILE, "w", encoding="utf-8") as f:
         f.write("=== Запуск NLC7 Patcher ===\n")
     try:
-        priv, pub = get_or_create_keys()
-        sign_all_profiles(priv)
+        sk, pub = get_or_create_keys()
+        sign_all_profiles(sk)
 
         pid = find_game_pid("XR_3DA.exe")
         if pid:
             log(f"[+] Найден запущенный процесс XR_3DA.exe (PID: {pid})")
             patch_process_memory(pid, pub)
         else:
-            log("[!] Процесс XR_3DA.exe не запущен. Сначала запустите игру до главного меню, затем запустите патчер!")
+            log("[!] Процесс XR_3DA.exe не запущен. Запустите игру до главного меню, затем запустите патчер!")
     except Exception as e:
         log(f"[FATAL ERROR] {e}")
 
