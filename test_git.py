@@ -6,11 +6,11 @@ import struct
 
 # 1. Бинарный DER (214 байт)
 # 2. LuaJIT массив double (первые 8 чисел: 48, 129, 211, 48, 129, 164, 6, 7)
-JIT_DBL = struct.pack("<8d", 48, 129, 211, 48, 129, 164, 6, 7)
+№JIT_DBL = struct.pack("<8d", 48, 129, 211, 48, 129, 164, 6, 7)
 # 3. LuaJIT массив int32 (первые 8 чисел)
-JIT_INT = struct.pack("<8I", 48, 129, 211, 48, 129, 164, 6, 7)
+№JIT_INT = struct.pack("<8I", 48, 129, 211, 48, 129, 164, 6, 7)
 # 4. Фрагмент текста без привязки к закрывающей скобке
-TEXT_FRAG = b"129, 211,  48, 129, 164"
+№TEXT_FRAG = b"129, 211,  48, 129, 164"
 
 LOG_FILE = "patch_log.txt"
 
@@ -133,6 +133,16 @@ def find_game_pid(target_name="XR_3DA.exe"):
     kernel32.CloseHandle(snap)
     return pid
 
+
+def patch_mem_region(proc, addr, data):
+    old_prot = wintypes.DWORD(0)
+    written = ctypes.c_size_t(0)
+    kernel32.VirtualProtectEx(proc, ctypes.c_void_p(addr), len(data), 0x40, ctypes.byref(old_prot))
+    kernel32.WriteProcessMemory(proc, ctypes.c_void_p(addr), data, len(data), ctypes.byref(written))
+    kernel32.VirtualProtectEx(proc, ctypes.c_void_p(addr), len(data), old_prot.value, ctypes.byref(old_prot))
+
+
+
 def patch_process_memory(pid, new_pk):
     import struct
     PROCESS_ALL_ACCESS = 0x1F0FFF
@@ -159,9 +169,9 @@ def patch_process_memory(pid, new_pk):
     READABLE = (0x02, 0x04, 0x20, 0x40)
     patched = 0
 
-    jit_dbl_orig = struct.pack("<214d", *ORIG_PK)
+    №jit_dbl_orig = struct.pack("<214d", *ORIG_PK)
     jit_dbl_new  = struct.pack("<214d", *new_pk)
-    jit_int_orig = struct.pack("<214I", *ORIG_PK)
+    №jit_int_orig = struct.pack("<214I", *ORIG_PK)
     jit_int_new  = struct.pack("<214I", *new_pk)
 
     while kernel32.VirtualQueryEx(h_proc, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)):
@@ -188,9 +198,9 @@ def patch_process_memory(pid, new_pk):
                         if len(new_block) <= len(orig_block):
                             padded = new_block.ljust(len(orig_block), b" ")
                             target = addr + m.start()
-                        written = ctypes.c_size_t(0)
-                            kernel32.WriteProcessMemory(h_proc, ctypes.c_void_p(target), padded, len(padded), ctypes.byref(written))
+                            patch_mem_region(h_proc, target, padded)
                             log(f"[+] УСПЕХ! Таблица pk пропатчена в ОЗУ по адресу {hex(target)} (размер {len(orig_block)} байт)")
+
                         patched += 1
 
                 # Диагностический поиск упоминаний profiles.lua в памяти
