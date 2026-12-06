@@ -205,15 +205,21 @@ def get_remote_proc_addr(h_proc, pid, mod_name, func_name):
     ords_raw = read_bytes(base_addr + addr_ords, num_names * 2)
     funcs_raw = read_bytes(base_addr + addr_funcs, (num_names + 16) * 4)
 
+    found_addr = None
+    exports_list = []
     for i in range(num_names):
         name_rva = struct.unpack("<I", names_raw[i*4:(i+1)*4])[0]
         raw_str = read_bytes(base_addr + name_rva, 64).split(b"\x00", 1)[0]
-        if raw_str.decode("ascii", errors="ignore") == func_name:
-            ord_idx = struct.unpack("<H", ords_raw[i*2:(i+1)*2])[0]
-            func_rva = struct.unpack("<I", funcs_raw[ord_idx*4:(ord_idx+1)*4])[0]
-            return base_addr, base_addr + func_rva
+        exp_name = raw_str.decode("ascii", errors="ignore")
+        ord_idx = struct.unpack("<H", ords_raw[i*2:(i+1)*2])[0]
+        func_rva = struct.unpack("<I", funcs_raw[ord_idx*4:(ord_idx+1)*4])[0]
+        exports_list.append(f"{exp_name} ({hex(base_addr + func_rva)})")
+        if "verif" in exp_name.lower():
+            found_addr = base_addr + func_rva
 
-    return base_addr, None
+    log(f"[i] Экспорты {mod_name}: {', '.join(exports_list)}")
+    return base_addr, found_addr
+
 
 
 def patch_easy_ecdsa(pid):
