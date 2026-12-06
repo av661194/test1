@@ -171,19 +171,27 @@ def patch_process_memory(pid, new_pk):
             if kernel32.ReadProcessMemory(h_proc, ctypes.c_void_p(addr), buf, mbi.RegionSize, ctypes.byref(bytes_read)):
                 raw = buf.raw[:bytes_read.value]
 
-                for label, orig_b, new_b in [
-                    ("RAW_DER", ORIG_PK, new_pk),
-                    ("LUAJIT_DBL", jit_dbl_orig, jit_dbl_new),
-                    ("LUAJIT_INT", jit_int_orig, jit_int_new),
-                ]:
-                    idx = raw.find(orig_b)
-                    while idx != -1:
-                        target = addr + idx
+                # Ищем в памяти строку bad_signature и дампим область выше неё (где лежит local pk)
+                p_bad = raw.find(b"bad_signature")
+                if p_bad != -1:
+                    dump_start = max(0, p_bad - 2500)
+                    snippet = raw[dump_start:p_bad]
+                    log(f"[i] Найдено bad_signature в {hex(addr + p_bad)}. Фрагмент выше:\n{snippet[:600].decode('cp1251', errors='replace')}")
+
+                # Гибкий поиск таблицы pk с любыми пробелами/переносами строк
+                pk_re = re.compile(rb"local\s+pk\s*=\s*\{[\s\d,]+\}")
+                for m in pk_re.finditer(raw):
+                    orig_block = m.group(0)
+                    if b"211" in orig_block and b"164" in orig_block:
+                        new_items = ", ".join(str(b) for b in new_pk).encode("ascii")
+                        new_block = b"local pk ={" + new_items + b"}"
+                        if len(new_block) <= len(orig_block):
+                            padded = new_block.ljust(len(orig_block), b" ")
+                            target = addr + m.start()
                         written = ctypes.c_size_t(0)
-                        kernel32.WriteProcessMemory(h_proc, ctypes.c_void_p(target), new_b, len(new_b), ctypes.byref(written))
-                        log(f"[+] Пропатчено ({label}) по адресу {hex(target)}")
+                            kernel32.WriteProcessMemory(h_proc, ctypes.c_void_p(target), padded, len(padded), ctypes.byref(written))
+                            log(f"[+] УСПЕХ! Таблица pk пропатчена в ОЗУ по адресу {hex(target)} (размер {len(orig_block)} байт)")
                         patched += 1
-                        idx = raw.find(orig_b, idx + 1)
 
                 # Диагностический поиск упоминаний profiles.lua в памяти
                 for marker in [b"129, 211", b"bad_signature", b"verify_ecs"]:
