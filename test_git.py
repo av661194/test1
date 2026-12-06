@@ -48,11 +48,15 @@ def get_or_create_keys():
             f.write(sk.to_pem())
 
     vk = sk.get_verifying_key()
-    # Explicit parameters DER (214 байт) — идентично структуре ORIG_PK в profiles.lua
-    pub_der = vk.to_der(point_encoding="uncompressed", explicit_parameters=True)
-    log(f"Длина сгенерированного публичного ключа DER: {len(pub_der)} байт (ожидалось {len(ORIG_PK)})")
-    assert len(pub_der) == len(ORIG_PK) == 214, f"Неверная длина DER: {len(pub_der)}"
+    raw_xy = vk.to_string() # Ровно 40 байт (20 байт X + 20 байт Y)
+    assert len(raw_xy) == 40, f"Неожиданная длина точки: {len(raw_xy)}"
+
+    # Первые 174 байта ORIG_PK — это точный ASN.1 DER-заголовок кривой secp160r1 до координат X, Y
+    pub_der = ORIG_PK[:174] + raw_xy
+    log(f"Длина собранного публичного ключа DER: {len(pub_der)} байт")
+    assert len(pub_der) == len(ORIG_PK) == 214
     return sk, pub_der
+
 
 def sign_all_profiles(sk):
     found = glob.glob(os.path.join("profiles", "*", "player.dat"))
