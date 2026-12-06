@@ -260,18 +260,33 @@ def patch_easy_ecdsa(pid):
 
 if __name__ == "__main__":
     with open(LOG_FILE, "w", encoding="utf-8") as f:
-        f.write("=== Запуск NLC7 Patcher ===\n")
-    try:
-        sk, pub = get_or_create_keys()
-        sign_all_profiles(sk)
+        f.write("=== Запуск NLC7 Patcher (фоновый режим) ===\n")
 
-        pid = find_game_pid("XR_3DA.exe")
-        if pid:
-            log(f"[+] Найден запущенный процесс XR_3DA.exe (PID: {pid})")
-            patch_easy_ecdsa(pid)
-        else:
-            log("[!] Процесс XR_3DA.exe не запущен. Запустите игру до главного меню, затем запустите патчер!")
+    log("[*] Ожидание запуска XR_3DA.exe... (Закройте это окно после загрузки в игру)")
+    shell_patch = b"\xB8\x01\x00\x00\x00\xC3"
+    last_patched_addr = None
+
+    try:
+        while True:
+            pid = find_game_pid("XR_3DA.exe")
+            if pid:
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                h_proc = k32.OpenProcess(0x1F0FFF, False, pid)
+                if h_proc:
+                    base, func_addr = get_remote_proc_addr(h_proc, pid, "EasyECDSA.dll", "verify_signature")
+                    if func_addr:
+                        cur_buf = ctypes.create_string_buffer(6)
+                        rd = ctypes.c_size_t(0)
+                        k32.ReadProcessMemory(h_proc, ctypes.c_void_p(func_addr), cur_buf, 6, ctypes.byref(rd))
+                        if cur_buf.raw != shell_patch:
+                            patch_mem_region(h_proc, func_addr, shell_patch)
+                            log(f"[+] Патч применён к verify_signature @ {hex(func_addr)} (PID: {pid})")
+                            last_patched_addr = func_addr
+                    k32.CloseHandle(h_proc)
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        log("[*] Остановлено пользователем.")
     except Exception as e:
         log(f"[FATAL ERROR] {e}")
+        input("\nНажмите Enter для выхода...")
 
-    input("\nНажмите Enter для выхода...")
