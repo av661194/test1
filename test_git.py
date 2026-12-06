@@ -2,6 +2,15 @@ import os, sys, glob, re, time, ctypes
 from ctypes import wintypes
 import hashlib
 import ecdsa
+import struct
+
+# 1. Бинарный DER (214 байт)
+# 2. LuaJIT массив double (первые 8 чисел: 48, 129, 211, 48, 129, 164, 6, 7)
+JIT_DBL = struct.pack("<8d", 48, 129, 211, 48, 129, 164, 6, 7)
+# 3. LuaJIT массив int32 (первые 8 чисел)
+JIT_INT = struct.pack("<8I", 48, 129, 211, 48, 129, 164, 6, 7)
+# 4. Фрагмент текста без привязки к закрывающей скобке
+TEXT_FRAG = b"129, 211,  48, 129, 164"
 
 LOG_FILE = "patch_log.txt"
 
@@ -125,12 +134,12 @@ def find_game_pid(target_name="XR_3DA.exe"):
     return pid
 
 def patch_process_memory(pid, new_pk):
+    import struct
     PROCESS_ALL_ACCESS = 0x1F0FFF
     kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
     h_proc = kernel32.OpenProcess(PROCESS_ALL_ACCESS, False, pid)
     if not h_proc:
-        err = ctypes.get_last_error()
-        log(f"[-] Не удалось открыть процесс PID={pid} (ошибка WinAPI: {err}). Запустите от Администратора!")
+        log(f"[-] Не удалось открыть процесс PID={pid} (ошибка: {ctypes.get_last_error()})")
         return
 
     class MEMORY_BASIC_INFORMATION(ctypes.Structure):
@@ -150,7 +159,10 @@ def patch_process_memory(pid, new_pk):
     READABLE = (0x02, 0x04, 0x20, 0x40)
     patched = 0
 
-    text_re = re.compile(rb"local\s+pk\s*=\s*\{[^\}]{500,1500}\}")
+    jit_dbl_orig = struct.pack("<214d", *ORIG_PK)
+    jit_dbl_new  = struct.pack("<214d", *new_pk)
+    jit_int_orig = struct.pack("<214I", *ORIG_PK)
+    jit_int_new  = struct.pack("<214I", *new_pk)
 
     while kernel32.VirtualQueryEx(h_proc, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)):
         if mbi.State == MEM_COMMIT and (mbi.Protect & 0xFF) in READABLE:
@@ -159,26 +171,25 @@ def patch_process_memory(pid, new_pk):
             if kernel32.ReadProcessMemory(h_proc, ctypes.c_void_p(addr), buf, mbi.RegionSize, ctypes.byref(bytes_read)):
                 raw = buf.raw[:bytes_read.value]
 
-                idx = raw.find(ORIG_PK)
-                while idx != -1:
-                    target = addr + idx
-                    written = ctypes.c_size_t(0)
-                    kernel32.WriteProcessMemory(h_proc, ctypes.c_void_p(target), new_pk, len(new_pk), ctypes.byref(written))
-                    log(f"[+] Бинарный pk пропатчен в ОЗУ по адресу {hex(target)}")
-                    patched += 1
-                    idx = raw.find(ORIG_PK, idx + 1)
-
-                for m in text_re.finditer(raw):
-                    orig_block = m.group(0)
-                    new_items = ", ".join(str(b) for b in new_pk).encode("ascii")
-                    new_block = b"local pk ={" + new_items + b"}"
-                    if len(new_block) <= len(orig_block):
-                        padded = new_block.ljust(len(orig_block), b" ")
-                        target = addr + m.start()
+                for label, orig_b, new_b in [
+                    ("RAW_DER", ORIG_PK, new_pk),
+                    ("LUAJIT_DBL", jit_dbl_orig, jit_dbl_new),
+                    ("LUAJIT_INT", jit_int_orig, jit_int_new),
+                ]:
+                    idx = raw.find(orig_b)
+                    while idx != -1:
+                        target = addr + idx
                         written = ctypes.c_size_t(0)
-                        kernel32.WriteProcessMemory(h_proc, ctypes.c_void_p(target), padded, len(padded), ctypes.byref(written))
-                        log(f"[+] Текстовый pk пропатчен в ОЗУ по адресу {hex(target)}")
+                        kernel32.WriteProcessMemory(h_proc, ctypes.c_void_p(target), new_b, len(new_b), ctypes.byref(written))
+                        log(f"[+] Пропатчено ({label}) по адресу {hex(target)}")
                         patched += 1
+                        idx = raw.find(orig_b, idx + 1)
+
+                # Диагностический поиск упоминаний profiles.lua в памяти
+                for marker in [b"129, 211", b"bad_signature", b"verify_ecs"]:
+                    p = raw.find(marker)
+                    if p != -1:
+                        log(f"[i] Найдена строка '{marker.decode()}' в ОЗУ по адресу {hex(addr + p)}")
 
         addr += mbi.RegionSize
         if addr >= 0x7FFFFFFF:
@@ -186,6 +197,7 @@ def patch_process_memory(pid, new_pk):
 
     kernel32.CloseHandle(h_proc)
     log(f"[*] Завершено. Всего патчей в памяти: {patched}")
+
 
 if __name__ == "__main__":
     with open(LOG_FILE, "w", encoding="utf-8") as f:
