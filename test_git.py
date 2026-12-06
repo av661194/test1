@@ -143,89 +143,111 @@ def patch_mem_region(proc, addr, data):
 
 
 
-def patch_process_memory(pid, new_pk):
-    import struct
+def get_remote_proc_addr(h_proc, pid, mod_name, func_name):
+    TH32CS_SNAPMODULE = 0x00000008
+    TH32CS_SNAPMODULE32 = 0x00000010
+
+    class MODULEENTRY32(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("th32ModuleID", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("GlblcntUsage", wintypes.DWORD),
+            ("ProccntUsage", wintypes.DWORD),
+            ("modBaseAddr", ctypes.POINTER(ctypes.c_byte)),
+            ("modBaseSize", wintypes.DWORD),
+            ("hModule", wintypes.HMODULE),
+            ("szModule", ctypes.c_char * 256),
+            ("szExePath", ctypes.c_char * 260),
+        ]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid)
+    if snap == -1:
+        return None, None
+
+    me = MODULEENTRY32()
+    me.dwSize = ctypes.sizeof(MODULEENTRY32)
+    base_addr = None
+
+    if k32.Module32First(snap, ctypes.byref(me)):
+        while True:
+            if me.szModule.decode("utf-8", errors="ignore").lower() == mod_name.lower():
+                base_addr = ctypes.cast(me.modBaseAddr, ctypes.c_void_p).value
+                break
+            if not k32.Module32Next(snap, ctypes.byref(me)):
+                break
+    k32.CloseHandle(snap)
+
+    if not base_addr:
+        return None, None
+
+    def read_bytes(addr, size):
+        buf = ctypes.create_string_buffer(size)
+        rd = ctypes.c_size_t(0)
+        k32.ReadProcessMemory(h_proc, ctypes.c_void_p(addr), buf, size, ctypes.byref(rd))
+        return buf.raw[:rd.value]
+
+    dos = read_bytes(base_addr, 0x40)
+    e_lfanew = struct.unpack("<I", dos[0x3C:0x40])[0]
+    nt = read_bytes(base_addr + e_lfanew, 0x88)
+    exp_rva = struct.unpack("<I", nt[0x78:0x7C])[0]
+    if not exp_rva:
+        return base_addr, None
+
+    exp_dir = read_bytes(base_addr + exp_rva, 0x28)
+    num_names = struct.unpack("<I", exp_dir[0x18:0x1C])[0]
+    addr_funcs = struct.unpack("<I", exp_dir[0x1C:0x20])[0]
+    addr_names = struct.unpack("<I", exp_dir[0x20:0x24])[0]
+    addr_ords = struct.unpack("<I", exp_dir[0x24:0x28])[0]
+
+    names_raw = read_bytes(base_addr + addr_names, num_names * 4)
+    ords_raw = read_bytes(base_addr + addr_ords, num_names * 2)
+    funcs_raw = read_bytes(base_addr + addr_funcs, (num_names + 16) * 4)
+
+    for i in range(num_names):
+        name_rva = struct.unpack("<I", names_raw[i*4:(i+1)*4])[0]
+        raw_str = read_bytes(base_addr + name_rva, 64).split(b"\x00", 1)[0]
+        if raw_str.decode("ascii", errors="ignore") == func_name:
+            ord_idx = struct.unpack("<H", ords_raw[i*2:(i+1)*2])[0]
+            func_rva = struct.unpack("<I", funcs_raw[ord_idx*4:(ord_idx+1)*4])[0]
+            return base_addr, base_addr + func_rva
+
+    return base_addr, None
+
+
+def patch_easy_ecdsa(pid):
     PROCESS_ALL_ACCESS = 0x1F0FFF
-    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    h_proc = kernel32.OpenProcess(PROCESS_ALL_ACCESS, False, pid)
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    h_proc = k32.OpenProcess(PROCESS_ALL_ACCESS, False, pid)
     if not h_proc:
         log(f"[-] Не удалось открыть процесс PID={pid} (ошибка: {ctypes.get_last_error()})")
         return
 
-    class MEMORY_BASIC_INFORMATION(ctypes.Structure):
-        _fields_ = [
-            ("BaseAddress", ctypes.c_void_p),
-            ("AllocationBase", ctypes.c_void_p),
-            ("AllocationProtect", wintypes.DWORD),
-            ("RegionSize", ctypes.c_size_t),
-            ("State", wintypes.DWORD),
-            ("Protect", wintypes.DWORD),
-            ("Type", wintypes.DWORD),
-        ]
+    base, func_addr = get_remote_proc_addr(h_proc, pid, "EasyECDSA.dll", "verify_ecs")
+    if not base:
+        log("[-] Модуль EasyECDSA.dll не найден в памяти XR_3DA.exe!")
+        k32.CloseHandle(h_proc)
+        return
 
-    mbi = MEMORY_BASIC_INFORMATION()
-    addr = 0
-    MEM_COMMIT = 0x1000
-    READABLE = (0x02, 0x04, 0x20, 0x40)
-    patched = 0
+    log(f"[+] EasyECDSA.dll найдена в ОЗУ по адресу {hex(base)}")
+    if not func_addr:
+        log("[-] Экспорт verify_ecs не найден в таблице экспортов EasyECDSA.dll!")
+        k32.CloseHandle(h_proc)
+        return
 
-    jit_dbl_orig = struct.pack("<214d", *ORIG_PK)
-    jit_dbl_new  = struct.pack("<214d", *new_pk)
-    jit_int_orig = struct.pack("<214I", *ORIG_PK)
-    jit_int_new  = struct.pack("<214I", *new_pk)
+    dump_buf = ctypes.create_string_buffer(64)
+    rd = ctypes.c_size_t(0)
+    k32.ReadProcessMemory(h_proc, ctypes.c_void_p(func_addr), dump_buf, 64, ctypes.byref(rd))
+    hex_dump = " ".join(f"{b:02X}" for b in dump_buf.raw[:rd.value])
+    log(f"[i] verify_ecs @ {hex(func_addr)} (первые 64 байта): {hex_dump}")
 
-    while kernel32.VirtualQueryEx(h_proc, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)):
-        if mbi.State == MEM_COMMIT and (mbi.Protect & 0xFF) in READABLE:
-            buf = ctypes.create_string_buffer(mbi.RegionSize)
-            bytes_read = ctypes.c_size_t(0)
-            if kernel32.ReadProcessMemory(h_proc, ctypes.c_void_p(addr), buf, mbi.RegionSize, ctypes.byref(bytes_read)):
-                raw = buf.raw[:bytes_read.value]
-                for orig_arr, new_arr, label in [
-                    (jit_dbl_orig, jit_dbl_new, "LuaJIT double[214]"),
-                    (jit_int_orig, jit_int_new, "LuaJIT int32[214]"),
-                    (ORIG_PK, new_pk, "RAW bytes[214]"),
-                ]:
-                    pos = raw.find(orig_arr)
-                    if pos != -1:
-                        target = addr + pos
-                        patch_mem_region(h_proc, target, new_arr)
-                        log(f"[+] УСПЕХ! Пропатчен {label} по адресу {hex(target)}")
-                        patched += 1
+    # Стандартный возврат true (1) для cdecl (LuaJIT FFI по умолчанию использует cdecl)
+    shell_patch = b"\xB8\x01\x00\x00\x00\xC3"  # mov eax, 1; ret
+    patch_mem_region(h_proc, func_addr, shell_patch)
+    log(f"[+] УСПЕХ! Функция verify_ecs пропатчена в памяти по адресу {hex(func_addr)}")
+    k32.CloseHandle(h_proc)
 
-                # Ищем в памяти строку bad_signature и дампим область выше неё (где лежит local pk)
-                p_bad = raw.find(b"bad_signature")
-                if p_bad != -1:
-                    dump_start = max(0, p_bad - 2500)
-                    snippet = raw[dump_start:p_bad]
-                    log(f"[i] Найдено bad_signature в {hex(addr + p_bad)}. Фрагмент выше:\n{snippet[:600].decode('cp1251', errors='replace')}")
-
-                # Гибкий поиск таблицы pk с любыми пробелами/переносами строк
-                pk_re = re.compile(rb"local\s+pk\s*=\s*\{[\s\d,]+\}")
-                for m in pk_re.finditer(raw):
-                    orig_block = m.group(0)
-                    if b"211" in orig_block and b"164" in orig_block:
-                        new_items = ", ".join(str(b) for b in new_pk).encode("ascii")
-                        new_block = b"local pk ={" + new_items + b"}"
-                        if len(new_block) <= len(orig_block):
-                            padded = new_block.ljust(len(orig_block), b" ")
-                            target = addr + m.start()
-                            patch_mem_region(h_proc, target, padded)
-                            log(f"[+] УСПЕХ! Таблица pk пропатчена в ОЗУ по адресу {hex(target)} (размер {len(orig_block)} байт)")
-
-                        patched += 1
-
-                # Диагностический поиск упоминаний profiles.lua в памяти
-                for marker in [b"129, 211", b"bad_signature", b"verify_ecs"]:
-                    p = raw.find(marker)
-                    if p != -1:
-                        log(f"[i] Найдена строка '{marker.decode()}' в ОЗУ по адресу {hex(addr + p)}")
-
-        addr += mbi.RegionSize
-        if addr >= 0x7FFFFFFF:
-            break
-
-    kernel32.CloseHandle(h_proc)
-    log(f"[*] Завершено. Всего патчей в памяти: {patched}")
 
 
 if __name__ == "__main__":
@@ -238,7 +260,7 @@ if __name__ == "__main__":
         pid = find_game_pid("XR_3DA.exe")
         if pid:
             log(f"[+] Найден запущенный процесс XR_3DA.exe (PID: {pid})")
-            patch_process_memory(pid, pub)
+            patch_easy_ecdsa(pid)
         else:
             log("[!] Процесс XR_3DA.exe не запущен. Запустите игру до главного меню, затем запустите патчер!")
     except Exception as e:
