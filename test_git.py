@@ -169,9 +169,9 @@ def patch_process_memory(pid, new_pk):
     READABLE = (0x02, 0x04, 0x20, 0x40)
     patched = 0
 
-    №jit_dbl_orig = struct.pack("<214d", *ORIG_PK)
+    #jit_dbl_orig = struct.pack("<214d", *ORIG_PK)
     jit_dbl_new  = struct.pack("<214d", *new_pk)
-    №jit_int_orig = struct.pack("<214I", *ORIG_PK)
+    #jit_int_orig = struct.pack("<214I", *ORIG_PK)
     jit_int_new  = struct.pack("<214I", *new_pk)
 
     while kernel32.VirtualQueryEx(h_proc, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)):
