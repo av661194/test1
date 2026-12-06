@@ -135,11 +135,13 @@ def find_game_pid(target_name="XR_3DA.exe"):
 
 
 def patch_mem_region(proc, addr, data):
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     old_prot = wintypes.DWORD(0)
     written = ctypes.c_size_t(0)
-    kernel32.VirtualProtectEx(proc, ctypes.c_void_p(addr), len(data), 0x40, ctypes.byref(old_prot))
-    kernel32.WriteProcessMemory(proc, ctypes.c_void_p(addr), data, len(data), ctypes.byref(written))
-    kernel32.VirtualProtectEx(proc, ctypes.c_void_p(addr), len(data), old_prot.value, ctypes.byref(old_prot))
+    k32.VirtualProtectEx(proc, ctypes.c_void_p(addr), len(data), 0x40, ctypes.byref(old_prot))
+    k32.WriteProcessMemory(proc, ctypes.c_void_p(addr), data, len(data), ctypes.byref(written))
+    k32.VirtualProtectEx(proc, ctypes.c_void_p(addr), len(data), old_prot.value, ctypes.byref(old_prot))
+
 
 
 
