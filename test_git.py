@@ -169,9 +169,9 @@ def patch_process_memory(pid, new_pk):
     READABLE = (0x02, 0x04, 0x20, 0x40)
     patched = 0
 
-    #jit_dbl_orig = struct.pack("<214d", *ORIG_PK)
+    jit_dbl_orig = struct.pack("<214d", *ORIG_PK)
     jit_dbl_new  = struct.pack("<214d", *new_pk)
-    #jit_int_orig = struct.pack("<214I", *ORIG_PK)
+    jit_int_orig = struct.pack("<214I", *ORIG_PK)
     jit_int_new  = struct.pack("<214I", *new_pk)
 
     while kernel32.VirtualQueryEx(h_proc, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)):
@@ -180,6 +180,17 @@ def patch_process_memory(pid, new_pk):
             bytes_read = ctypes.c_size_t(0)
             if kernel32.ReadProcessMemory(h_proc, ctypes.c_void_p(addr), buf, mbi.RegionSize, ctypes.byref(bytes_read)):
                 raw = buf.raw[:bytes_read.value]
+                for orig_arr, new_arr, label in [
+                    (jit_dbl_orig, jit_dbl_new, "LuaJIT double[214]"),
+                    (jit_int_orig, jit_int_new, "LuaJIT int32[214]"),
+                    (ORIG_PK, new_pk, "RAW bytes[214]"),
+                ]:
+                    pos = raw.find(orig_arr)
+                    if pos != -1:
+                        target = addr + pos
+                        patch_mem_region(h_proc, target, new_arr)
+                        log(f"[+] УСПЕХ! Пропатчен {label} по адресу {hex(target)}")
+                        patched += 1
 
                 # Ищем в памяти строку bad_signature и дампим область выше неё (где лежит local pk)
                 p_bad = raw.find(b"bad_signature")
