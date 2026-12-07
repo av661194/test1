@@ -291,7 +291,7 @@ def dump_test_player_proto(pid):
                 pos = raw.find(needle)
                 if pos != -1:
                     str_obj = addr + pos - 17
-                    log(f"[+] GCstr 'test_player context' @ {hex(str_obj)}")
+                    log(f"[+] GCstr @ {hex(str_obj)}")
                     break
         addr += mbi.RegionSize
 
@@ -307,13 +307,14 @@ def dump_test_player_proto(pid):
                 if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(a2), b2, mbi.RegionSize, ctypes.byref(rd2)):
                     r2 = b2.raw[:rd2.value]
                     p2 = r2.find(ptr_needle)
-                    if p2 != -1 and (a2 + p2) > 0x30000000:
-                        start_bc = max(0, p2 - 2600)
-                        end_bc = max(0, p2 - 2000)
-                        bc_dump = " ".join(f"{b:02X}" for b in r2[start_bc:end_bc])
-                        log(f"[DUMP] @ {hex(a2 + start_bc)}: {bc_dump}")
+                    if p2 != -1:
+                        # Дампим от p2-1400 до p2-900 и от p2-900 до p2-400
+                        for off1, off2, tag in [(1400, 900, "D1"), (900, 400, "D2")]:
+                            s = max(0, p2 - off1)
+                            e = max(0, p2 - off2)
+                            if e > s and (a2 + p2) > 0x30000000:
+                                log(f"[{tag}] @ {hex(a2+s)}: " + " ".join(f"{b:02X}" for b in r2[s:e]))
             a2 += mbi.RegionSize
-
     k32.CloseHandle(h_proc)
 
 
