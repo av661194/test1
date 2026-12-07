@@ -319,26 +319,77 @@ def dump_test_player_proto(pid):
 
 
 
-   
-  
+   def patch_test_player_bc(pid):
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    h_proc = k32.OpenProcess(0x1F0FFF, False, pid)
+    if not h_proc:
+        return False
 
+    class MEMORY_BASIC_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("BaseAddress", ctypes.c_void_p),
+            ("AllocationBase", ctypes.c_void_p),
+            ("AllocationProtect", wintypes.DWORD),
+            ("RegionSize", ctypes.c_size_t),
+            ("State", wintypes.DWORD),
+            ("Protect", wintypes.DWORD),
+            ("Type", wintypes.DWORD),
+        ]
+
+    mbi = MEMORY_BASIC_INFORMATION()
+    addr = 0x00010000
+    # Сигнатура заголовка массива строк функции test_player в LuaJIT 2.0
+    sig = bytes.fromhex("A0020000620000009E0200009E0200009E0200009E0200009F020000A0020000")
+    patched = False
+
+    while addr < 0x7FFFFFFF:
+        if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
+            break
+        if mbi.State == 0x1000 and (mbi.Protect & 0x04 or mbi.Protect & 0x02 or mbi.Protect & 0x40):
+            buf = ctypes.create_string_buffer(mbi.RegionSize)
+            rd = ctypes.c_size_t(0)
+            if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(addr), buf, mbi.RegionSize, ctypes.byref(rd)):
+                raw = buf.raw[:rd.value]
+                pos = raw.find(sig)
+                if pos != -1:
+                    lineinfo_off = pos + 8  # начало 9E 02 00 00
+                    # Ищем начало GCproto выше (gct == 0x07, numparams == 0x02)
+                    for back in range(0x60, 0x2000, 4):
+                        hdr_off = lineinfo_off - back
+                        if hdr_off >= 0 and raw[hdr_off + 6] == 0x07 and raw[hdr_off + 7] == 0x02:
+                            sizebc = struct.unpack("<H", raw[hdr_off + 10:hdr_off + 12])[0]
+                            if sizebc * 4 == back - 0x48:
+                                bc_start = addr + hdr_off + 0x48
+                                orig_bc = " ".join(f"{b:02X}" for b in raw[hdr_off+0x48:hdr_off+0x48+24])
+                                log(f"[+] Найден байткод test_player @ {hex(bc_start)} (sizebc={sizebc}): {orig_bc}")
+                                # Ставим мгновенный выход из test_player: RET0 (48 00 01 00)
+                                patch_mem_region(h_proc, bc_start, b"\x48\x00\x01\x00")
+                                log(f"[+] УСПЕХ! Байткод test_player пропатчен!")
+                                patched = True
+                                break
+        addr += mbi.RegionSize
+
+    k32.CloseHandle(h_proc)
+    return patched
+
+  
 
 if __name__ == "__main__":
     with open(LOG_FILE, "w", encoding="utf-8") as f:
-        f.write("=== Дамп test_player (ожидание) ===\n")
+        f.write("=== Запуск NLC7 Save Patcher ===\n")
 
-    log("[*] Запусти этот EXE, затем в игре нажми 'Загрузить' на limansk.sav...")
+    log("[*] Ожидание загрузки сохранения в XR_3DA.exe...")
     try:
         while True:
             pid = find_game_pid("XR_3DA.exe")
             if pid:
-                dump_test_player_proto(pid)
-                # Проверяем, записалось ли что-то в лог
-                with open(LOG_FILE, "r", encoding="utf-8") as f:
-                    if "[D2]" in f.read():
-                        log("[+] Дамп успешно снят! Можно закрывать.")
-                        break
-            time.sleep(0.1)
+                if patch_test_player_bc(pid):
+                    log("[+] Готово! Окно можно закрывать.")
+                    break
+            time.sleep(0.05)
     except KeyboardInterrupt:
-        pass
+        log("[*] Остановлено пользователем.")
+    except Exception as e:
+        log(f"[FATAL ERROR] {e}")
+        input("\nНажмите Enter для выхода...")
 
