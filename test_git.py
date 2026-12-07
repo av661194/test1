@@ -301,11 +301,20 @@ def dump_test_player_proto(pid):
 
 if __name__ == "__main__":
     with open(LOG_FILE, "w", encoding="utf-8") as f:
-        f.write("=== Дамп test_player ===\n")
+        f.write("=== Дамп test_player (ожидание) ===\n")
 
-    pid = find_game_pid("XR_3DA.exe")
-    if pid:
-        log(f"[+] Найден XR_3DA.exe (PID: {pid})")
-        dump_test_player_proto(pid)
-    else:
-        log("[-] XR_3DA.exe не запущен!")
+    log("[*] Запусти этот EXE, затем в игре нажми 'Загрузить' на limansk.sav...")
+    try:
+        while True:
+            pid = find_game_pid("XR_3DA.exe")
+            if pid:
+                dump_test_player_proto(pid)
+                # Проверяем, записалось ли что-то в лог
+                with open(LOG_FILE, "r", encoding="utf-8") as f:
+                    if "[DUMP]" in f.read():
+                        log("[+] Дамп успешно снят! Можно закрывать.")
+                        break
+            time.sleep(0.1)
+    except KeyboardInterrupt:
+        pass
+
