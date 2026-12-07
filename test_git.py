@@ -257,69 +257,7 @@ def patch_easy_ecdsa(pid):
     k32.CloseHandle(h_proc)
 
 
-
-def dump_test_player_proto(pid):
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    h_proc = k32.OpenProcess(0x1F0FFF, False, pid)
-    if not h_proc:
-        return
-
-    class MEMORY_BASIC_INFORMATION(ctypes.Structure):
-        _fields_ = [
-            ("BaseAddress", ctypes.c_void_p),
-            ("AllocationBase", ctypes.c_void_p),
-            ("AllocationProtect", wintypes.DWORD),
-            ("RegionSize", ctypes.c_size_t),
-            ("State", wintypes.DWORD),
-            ("Protect", wintypes.DWORD),
-            ("Type", wintypes.DWORD),
-        ]
-
-    mbi = MEMORY_BASIC_INFORMATION()
-    addr = 0x00010000
-    needle = b"test_player context ="
-    str_obj = None
-
-    while addr < 0x7FFFFFFF:
-        if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
-            break
-        if mbi.State == 0x1000 and (mbi.Protect & 0x04 or mbi.Protect & 0x02 or mbi.Protect & 0x40):
-            buf = ctypes.create_string_buffer(mbi.RegionSize)
-            rd = ctypes.c_size_t(0)
-            if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(addr), buf, mbi.RegionSize, ctypes.byref(rd)):
-                raw = buf.raw[:rd.value]
-                pos = raw.find(needle)
-                if pos != -1:
-                    str_obj = addr + pos - 17
-                    log(f"[+] GCstr @ {hex(str_obj)}")
-                    break
-        addr += mbi.RegionSize
-
-    if str_obj:
-        ptr_needle = struct.pack("<I", str_obj)
-        a2 = 0x00010000
-        while a2 < 0x7FFFFFFF:
-            if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(a2), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
-                break
-            if mbi.State == 0x1000 and (mbi.Protect & 0x04 or mbi.Protect & 0x02 or mbi.Protect & 0x40):
-                b2 = ctypes.create_string_buffer(mbi.RegionSize)
-                rd2 = ctypes.c_size_t(0)
-                if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(a2), b2, mbi.RegionSize, ctypes.byref(rd2)):
-                    r2 = b2.raw[:rd2.value]
-                    p2 = r2.find(ptr_needle)
-                    if p2 != -1:
-                        # Дампим от p2-1400 до p2-900 и от p2-900 до p2-400
-                        for off1, off2, tag in [(1400, 900, "D1"), (900, 400, "D2")]:
-                            s = max(0, p2 - off1)
-                            e = max(0, p2 - off2)
-                            if e > s and (a2 + p2) > 0x30000000:
-                                log(f"[{tag}] @ {hex(a2+s)}: " + " ".join(f"{b:02X}" for b in r2[s:e]))
-            a2 += mbi.RegionSize
-    k32.CloseHandle(h_proc)
-
-
-
-   def patch_test_player_bc(pid):
+def patch_test_player_bc(pid):
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     h_proc = k32.OpenProcess(0x1F0FFF, False, pid)
     if not h_proc:
