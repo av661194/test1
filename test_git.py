@@ -307,12 +307,15 @@ def dump_test_player_proto(pid):
                 if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(a2), b2, mbi.RegionSize, ctypes.byref(rd2)):
                     r2 = b2.raw[:rd2.value]
                     p2 = r2.find(ptr_needle)
-                    if p2 != -1:
-                        proto_dump = " ".join(f"{b:02X}" for b in r2[max(0, p2-320):min(len(r2), p2+64)])
-                        log(f"[DUMP] @ {hex(a2 + p2)}: {proto_dump}")
+                    if p2 != -1 and (a2 + p2) > 0x30000000:
+                        start_bc = max(0, p2 - 2600)
+                        end_bc = max(0, p2 - 2000)
+                        bc_dump = " ".join(f"{b:02X}" for b in r2[start_bc:end_bc])
+                        log(f"[DUMP] @ {hex(a2 + start_bc)}: {bc_dump}")
             a2 += mbi.RegionSize
 
     k32.CloseHandle(h_proc)
+
 
 
    
