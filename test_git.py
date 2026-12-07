@@ -335,7 +335,7 @@ if __name__ == "__main__":
                 dump_test_player_proto(pid)
                 # Проверяем, записалось ли что-то в лог
                 with open(LOG_FILE, "r", encoding="utf-8") as f:
-                    if "[DUMP]" in f.read():
+                    if "[D2]" in f.read():
                         log("[+] Дамп успешно снят! Можно закрывать.")
                         break
             time.sleep(0.1)
