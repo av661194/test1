@@ -258,35 +258,54 @@ def patch_easy_ecdsa(pid):
 
 
 
+def dump_test_player_proto(pid):
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    h_proc = k32.OpenProcess(0x1F0FFF, False, pid)
+    if not h_proc:
+        return
+
+    class MEMORY_BASIC_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("BaseAddress", ctypes.c_void_p),
+            ("AllocationBase", ctypes.c_void_p),
+            ("AllocationProtect", wintypes.DWORD),
+            ("RegionSize", ctypes.c_size_t),
+            ("State", wintypes.DWORD),
+            ("Protect", wintypes.DWORD),
+            ("Type", wintypes.DWORD),
+        ]
+
+    mbi = MEMORY_BASIC_INFORMATION()
+    addr = 0x00010000
+    needle = b"test_player context ="
+
+    while addr < 0x7FFFFFFF:
+        if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
+            break
+        if mbi.State == 0x1000 and (mbi.Protect & 0x04 or mbi.Protect & 0x02 or mbi.Protect & 0x40):
+            buf = ctypes.create_string_buffer(mbi.RegionSize)
+            rd = ctypes.c_size_t(0)
+            if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(addr), buf, mbi.RegionSize, ctypes.byref(rd)):
+                raw = buf.raw[:rd.value]
+                pos = raw.find(needle)
+                if pos != -1:
+                    found_addr = addr + pos
+                    start = max(0, pos - 256)
+                    end = min(len(raw), pos + 64)
+                    hex_dump = " ".join(f"{b:02X}" for b in raw[start:end])
+                    log(f"[+] Найдена строка test_player @ {hex(found_addr)}")
+                    log(f"[DUMP] {hex_dump}")
+        addr += mbi.RegionSize
+    k32.CloseHandle(h_proc)
+
+
 if __name__ == "__main__":
     with open(LOG_FILE, "w", encoding="utf-8") as f:
-        f.write("=== Запуск NLC7 Patcher (фоновый режим) ===\n")
+        f.write("=== Дамп test_player ===\n")
 
-    log("[*] Ожидание запуска XR_3DA.exe... (Закройте это окно после загрузки в игру)")
-    shell_patch = b"\xB8\x01\x00\x00\x00\xC3"
-    last_patched_addr = None
-
-    try:
-        while True:
-            pid = find_game_pid("XR_3DA.exe")
-            if pid:
-                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-                h_proc = k32.OpenProcess(0x1F0FFF, False, pid)
-                if h_proc:
-                    base, func_addr = get_remote_proc_addr(h_proc, pid, "EasyECDSA.dll", "verify_signature")
-                    if func_addr:
-                        cur_buf = ctypes.create_string_buffer(6)
-                        rd = ctypes.c_size_t(0)
-                        k32.ReadProcessMemory(h_proc, ctypes.c_void_p(func_addr), cur_buf, 6, ctypes.byref(rd))
-                        if cur_buf.raw != shell_patch:
-                            patch_mem_region(h_proc, func_addr, shell_patch)
-                            log(f"[+] Патч применён к verify_signature @ {hex(func_addr)} (PID: {pid})")
-                            last_patched_addr = func_addr
-                    k32.CloseHandle(h_proc)
-            time.sleep(0.5)
-    except KeyboardInterrupt:
-        log("[*] Остановлено пользователем.")
-    except Exception as e:
-        log(f"[FATAL ERROR] {e}")
-        input("\nНажмите Enter для выхода...")
-
+    pid = find_game_pid("XR_3DA.exe")
+    if pid:
+        log(f"[+] Найден XR_3DA.exe (PID: {pid})")
+        dump_test_player_proto(pid)
+    else:
+        log("[-] XR_3DA.exe не запущен!")
