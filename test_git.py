@@ -278,6 +278,7 @@ def dump_test_player_proto(pid):
     mbi = MEMORY_BASIC_INFORMATION()
     addr = 0x00010000
     needle = b"test_player context ="
+    str_obj = None
 
     while addr < 0x7FFFFFFF:
         if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
@@ -289,14 +290,33 @@ def dump_test_player_proto(pid):
                 raw = buf.raw[:rd.value]
                 pos = raw.find(needle)
                 if pos != -1:
-                    found_addr = addr + pos
-                    start = max(0, pos - 256)
-                    end = min(len(raw), pos + 64)
-                    hex_dump = " ".join(f"{b:02X}" for b in raw[start:end])
-                    log(f"[+] Найдена строка test_player @ {hex(found_addr)}")
-                    log(f"[DUMP] {hex_dump}")
+                    str_obj = addr + pos - 17
+                    log(f"[+] GCstr 'test_player context' @ {hex(str_obj)}")
+                    break
         addr += mbi.RegionSize
+
+    if str_obj:
+        ptr_needle = struct.pack("<I", str_obj)
+        a2 = 0x00010000
+        while a2 < 0x7FFFFFFF:
+            if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(a2), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
+                break
+            if mbi.State == 0x1000 and (mbi.Protect & 0x04 or mbi.Protect & 0x02 or mbi.Protect & 0x40):
+                b2 = ctypes.create_string_buffer(mbi.RegionSize)
+                rd2 = ctypes.c_size_t(0)
+                if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(a2), b2, mbi.RegionSize, ctypes.byref(rd2)):
+                    r2 = b2.raw[:rd2.value]
+                    p2 = r2.find(ptr_needle)
+                    if p2 != -1:
+                        proto_dump = " ".join(f"{b:02X}" for b in r2[max(0, p2-320):min(len(r2), p2+64)])
+                        log(f"[DUMP] @ {hex(a2 + p2)}: {proto_dump}")
+            a2 += mbi.RegionSize
+
     k32.CloseHandle(h_proc)
+
+
+   
+  
 
 
 if __name__ == "__main__":
